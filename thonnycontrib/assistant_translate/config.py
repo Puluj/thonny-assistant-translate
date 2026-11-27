@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import math
 import re
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -46,8 +45,8 @@ class PluginConfig:
     api_key: str = field(repr=False)
     source_lang: str
     target_lang: str
-    http_timeout_seconds: int | float
-    max_wait_seconds: int | float
+    http_timeout_seconds: int
+    max_wait_seconds: int
 
 
 def register_default_options(store: ConfigStore) -> None:
@@ -128,21 +127,21 @@ def _validate_language_code(option_key: str, raw_value: Any) -> str:
     return lang
 
 
-def _validate_positive_number(option_key: str, raw_value: Any) -> int | float:
-    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+def _validate_positive_int(option_key: str, raw_value: Any) -> int:
+    if isinstance(raw_value, bool) or not isinstance(raw_value, int):
         raise PluginConfigError(
             option_key,
             tr(
                 f"Invalid configuration option {option_key}: "
-                "expected a positive number."
+                "expected a positive integer."
             ),
         )
-    if not math.isfinite(raw_value) or raw_value <= 0:
+    if raw_value <= 0:
         raise PluginConfigError(
             option_key,
             tr(
                 f"Invalid configuration option {option_key}: "
-                "expected a finite number greater than 0."
+                "expected a positive integer greater than 0."
             ),
         )
     return raw_value
@@ -179,11 +178,11 @@ def load_plugin_config(store: ConfigStore) -> PluginConfig:
     api_key = _validate_api_key(raw_api_key)
     source_lang = _validate_language_code(OPTION_SOURCE_LANG, raw_source_lang)
     target_lang = _validate_language_code(OPTION_TARGET_LANG, raw_target_lang)
-    http_timeout_seconds = _validate_positive_number(
+    http_timeout_seconds = _validate_positive_int(
         OPTION_HTTP_TIMEOUT_SECONDS,
         raw_http_timeout,
     )
-    max_wait_seconds = _validate_positive_number(
+    max_wait_seconds = _validate_positive_int(
         OPTION_MAX_WAIT_SECONDS,
         raw_max_wait,
     )

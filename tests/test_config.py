@@ -1,5 +1,6 @@
 from dataclasses import FrozenInstanceError
 import sys
+from typing import get_type_hints
 
 import pytest
 
@@ -58,7 +59,9 @@ def test_load_plugin_config_valid_normalizes_values_and_uses_defaults(
     assert config.source_lang == "en"
     assert config.target_lang == "uk"
     assert config.http_timeout_seconds == 10
+    assert type(config.http_timeout_seconds) is int
     assert config.max_wait_seconds == 600
+    assert type(config.max_wait_seconds) is int
 
 
 def test_load_plugin_config_valid_normalizes_custom_languages_and_boundary_timeouts(
@@ -73,8 +76,8 @@ def test_load_plugin_config_valid_normalizes_custom_languages_and_boundary_timeo
     config_store.set_option("assistant_translate.api_key", "  sk-live-01  ")
     config_store.set_option("assistant_translate.source_lang", "  pt-BR  ")
     config_store.set_option("assistant_translate.target_lang", "  uk  ")
-    config_store.set_option("assistant_translate.http_timeout_seconds", 15.5)
-    config_store.set_option("assistant_translate.max_wait_seconds", 15.5)
+    config_store.set_option("assistant_translate.http_timeout_seconds", 15)
+    config_store.set_option("assistant_translate.max_wait_seconds", 15)
 
     config = load_plugin_config(config_store)
 
@@ -82,8 +85,10 @@ def test_load_plugin_config_valid_normalizes_custom_languages_and_boundary_timeo
     assert config.api_key == "sk-live-01"
     assert config.source_lang == "pt-br"
     assert config.target_lang == "uk"
-    assert config.http_timeout_seconds == 15.5
-    assert config.max_wait_seconds == 15.5
+    assert config.http_timeout_seconds == 15
+    assert type(config.http_timeout_seconds) is int
+    assert config.max_wait_seconds == 15
+    assert type(config.max_wait_seconds) is int
 
 
 def test_plugin_config_is_immutable(config_store: InMemoryConfigStore) -> None:
@@ -397,12 +402,54 @@ def test_load_plugin_config_rejects_invalid_language_codes(
 
 
 @pytest.mark.parametrize(
+    ("http_timeout", "max_wait"),
+    [
+        pytest.param(1, 1, id="min-positive-int-equal"),
+        pytest.param(15, 15, id="equal-custom-int"),
+        pytest.param(1, 600, id="min-http-default-max-wait"),
+    ],
+)
+def test_plugin_config_timeout_type_hints_and_positive_int_boundaries(
+    config_store: InMemoryConfigStore,
+    http_timeout: int,
+    max_wait: int,
+) -> None:
+    from thonnycontrib.assistant_translate.config import (
+        PluginConfig,
+        load_plugin_config,
+    )
+
+    hints = get_type_hints(PluginConfig)
+    assert hints["http_timeout_seconds"] is int
+    assert hints["max_wait_seconds"] is int
+
+    _configure_valid_options(config_store)
+    config_store.set_option(
+        "assistant_translate.http_timeout_seconds",
+        http_timeout,
+    )
+    config_store.set_option("assistant_translate.max_wait_seconds", max_wait)
+
+    config = load_plugin_config(config_store)
+
+    assert config.http_timeout_seconds == http_timeout
+    assert type(config.http_timeout_seconds) is int
+    assert config.max_wait_seconds == max_wait
+    assert type(config.max_wait_seconds) is int
+    assert "tkinter" not in sys.modules
+
+
+@pytest.mark.parametrize(
     "invalid_timeout",
     [
         pytest.param(0, id="zero-int"),
         pytest.param(0.0, id="zero-float"),
         pytest.param(-1, id="negative-int"),
         pytest.param(-0.5, id="negative-float"),
+        pytest.param(1.0, id="one-float"),
+        pytest.param(10.0, id="ten-float"),
+        pytest.param(0.5, id="fraction-below-one-float"),
+        pytest.param(15.5, id="fraction-float"),
         pytest.param(True, id="bool-true"),
         pytest.param(False, id="bool-false"),
         pytest.param(float("nan"), id="nan"),
@@ -441,6 +488,7 @@ def test_load_plugin_config_rejects_invalid_http_timeout_seconds(
     assert len(message) > len("assistant_translate.http_timeout_seconds")
     assert "super-secret-token-xyz-999" not in message
     assert "super-secret-token-xyz-999" not in repr(err)
+    assert "tkinter" not in sys.modules
 
 
 @pytest.mark.parametrize(
@@ -452,6 +500,10 @@ def test_load_plugin_config_rejects_invalid_http_timeout_seconds(
         pytest.param(-0.1, id="negative-float"),
         pytest.param(9, id="less-than-http-timeout-int"),
         pytest.param(9.99, id="less-than-http-timeout-float"),
+        pytest.param(10.0, id="ten-float"),
+        pytest.param(600.0, id="six-hundred-float"),
+        pytest.param(15.5, id="fraction-float"),
+        pytest.param(0.5, id="fraction-below-one-float"),
         pytest.param(True, id="bool-true"),
         pytest.param(False, id="bool-false"),
         pytest.param(float("nan"), id="nan"),
@@ -490,3 +542,4 @@ def test_load_plugin_config_rejects_invalid_max_wait_seconds(
     assert len(message) > len("assistant_translate.max_wait_seconds")
     assert "super-secret-token-xyz-999" not in message
     assert "super-secret-token-xyz-999" not in repr(err)
+    assert "tkinter" not in sys.modules
