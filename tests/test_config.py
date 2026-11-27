@@ -80,7 +80,7 @@ def test_load_plugin_config_valid_normalizes_custom_languages_and_boundary_timeo
 
     assert config.server_url == "http://127.0.0.1:5000"
     assert config.api_key == "sk-live-01"
-    assert config.source_lang == "pt-BR"
+    assert config.source_lang == "pt-br"
     assert config.target_lang == "uk"
     assert config.http_timeout_seconds == 15.5
     assert config.max_wait_seconds == 15.5
@@ -295,18 +295,76 @@ def test_load_plugin_config_rejects_invalid_api_key_without_leaking_secret(
     ],
 )
 @pytest.mark.parametrize(
+    ("raw_lang", "expected_lang"),
+    [
+        pytest.param("  pt-BR  ", "pt-br", id="spaces-mixed-case-region"),
+        pytest.param(" ZH-Hans ", "zh-hans", id="spaces-script-subtag"),
+        pytest.param("fil", "fil", id="three-letter-primary"),
+        pytest.param("en-USA", "en-usa", id="three-letter-region"),
+        pytest.param("es-419", "es-419", id="numeric-region-subtag"),
+        pytest.param("zh-Hant-TW", "zh-hant-tw", id="ten-char-zh-hant-tw"),
+        pytest.param("sr-Cyrl-RS", "sr-cyrl-rs", id="ten-char-sr-cyrl-rs"),
+        pytest.param("  zh-Hant-TW  ", "zh-hant-tw", id="spaces-ten-char-boundary"),
+        pytest.param("\tUK\n", "uk", id="tab-newline-uppercase"),
+    ],
+)
+def test_load_plugin_config_normalizes_valid_bcp47_language_codes(
+    config_store: InMemoryConfigStore,
+    option_key: str,
+    raw_lang: str,
+    expected_lang: str,
+) -> None:
+    from thonnycontrib.assistant_translate.config import load_plugin_config
+
+    _configure_valid_options(config_store)
+    config_store.set_option(option_key, raw_lang)
+
+    config = load_plugin_config(config_store)
+
+    if option_key == "assistant_translate.source_lang":
+        assert config.source_lang == expected_lang
+        assert config.target_lang == "uk"
+    else:
+        assert config.target_lang == expected_lang
+        assert config.source_lang == "en"
+    assert "tkinter" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    "option_key",
+    [
+        "assistant_translate.source_lang",
+        "assistant_translate.target_lang",
+    ],
+)
+@pytest.mark.parametrize(
     "invalid_lang",
     [
         pytest.param("", id="empty"),
         pytest.param("   ", id="whitespace-only"),
         pytest.param("e", id="too-short"),
-        pytest.param("en-USA", id="too-long"),
-        pytest.param("en1", id="digits"),
+        pytest.param("a-us", id="single-char-primary-with-subtag"),
+        pytest.param("engl", id="four-letter-primary"),
+        pytest.param("en1", id="digits-in-primary"),
+        pytest.param("12", id="digits-only-primary"),
+        pytest.param("-en", id="leading-hyphen"),
+        pytest.param("en-", id="trailing-hyphen"),
+        pytest.param("en--us", id="double-hyphen"),
+        pytest.param("en-a", id="single-letter-subtag"),
+        pytest.param("en-1", id="single-digit-subtag"),
+        pytest.param("en-latnx", id="five-char-subtag"),
+        pytest.param("zh-hans-cn1", id="too-long-11-zh-hans-cn1"),
+        pytest.param("eng-latn-us", id="too-long-11-eng-latn-us"),
+        pytest.param("sr-cyrl-srb", id="too-long-11-sr-cyrl-srb"),
         pytest.param("pt_BR", id="underscore"),
         pytest.param("ук", id="cyrillic"),
+        pytest.param("en-ук", id="cyrillic-subtag"),
+        pytest.param("en-١٢", id="arabic-indic-digits"),
         pytest.param("en uk", id="space-inside"),
+        pytest.param("en\nuk", id="newline-inside"),
         pytest.param(None, id="none"),
         pytest.param(42, id="int"),
+        pytest.param(True, id="bool"),
     ],
 )
 def test_load_plugin_config_rejects_invalid_language_codes(
@@ -335,6 +393,7 @@ def test_load_plugin_config_rejects_invalid_language_codes(
     assert len(message) > len(option_key)
     assert "super-secret-token-xyz-999" not in message
     assert "super-secret-token-xyz-999" not in repr(err)
+    assert "tkinter" not in sys.modules
 
 
 @pytest.mark.parametrize(

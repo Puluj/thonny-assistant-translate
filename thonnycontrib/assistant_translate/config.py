@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from .errors import PluginConfigError
 from .i18n import tr
 
-_LANG_CODE_RE = re.compile(r"^[A-Za-z-]{2,5}$")
+_LANG_CODE_RE = re.compile(r"^[a-z]{2,3}(-[a-z0-9]{2,4})*$", re.ASCII)
 
 OPTION_SERVER_URL = "assistant_translate.server_url"
 OPTION_API_KEY = "assistant_translate.api_key"
@@ -116,13 +116,13 @@ def _validate_language_code(option_key: str, raw_value: Any) -> str:
                 "expected a language code string."
             ),
         )
-    lang = raw_value.strip()
-    if not _LANG_CODE_RE.fullmatch(lang):
+    lang = raw_value.strip().lower()
+    if len(lang) > 10 or not _LANG_CODE_RE.fullmatch(lang):
         raise PluginConfigError(
             option_key,
             tr(
                 f"Invalid configuration option {option_key}: "
-                "expected a 2-5 character code using ASCII letters or '-'."
+                "expected an ASCII BCP 47 language code up to 10 characters."
             ),
         )
     return lang
