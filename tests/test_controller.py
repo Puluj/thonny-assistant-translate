@@ -456,3 +456,70 @@ def test_default_thread_factory_runs_in_daemon_background_thread() -> None:
         TranslationResult(id="job-bg", translated_text="Готово", cached=False)
     ]
     assert errors == []
+
+
+def test_controller_default_translate_passes_config_to_http_client(
+    monkeypatch: Any,
+) -> None:
+    import json
+    import urllib.request
+
+    class _FakeUrlopenResponse:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "id": "t-1",
+                    "status": "ready",
+                    "translated_text": "Привіт",
+                    "cached": True,
+                    "provider": "fake",
+                    "model": "m1",
+                }
+            ).encode("utf-8")
+
+        def __enter__(self) -> _FakeUrlopenResponse:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeUrlopenResponse(),
+    )
+
+    scheduler = FakeScheduler()
+    threads: list[FakeThread] = []
+    results: list[TranslationResult] = []
+    errors: list[str] = []
+
+    def thread_factory(target: Callable[[], None]) -> FakeThread:
+        t = FakeThread(target)
+        threads.append(t)
+        return t
+
+    controller = TranslationController(
+        scheduler=scheduler,
+        on_loading=lambda: None,
+        on_result=results.append,
+        on_error=errors.append,
+        thread_factory=thread_factory,
+    )
+    controller.start_translation("Hello", config=_make_config())
+    threads[0].run_to_completion()
+    controller.poll_once()
+
+    assert errors == []
+    assert results == [
+        TranslationResult(
+            id="t-1",
+            translated_text="Привіт",
+            cached=True,
+            provider="fake",
+            model="m1",
+        )
+    ]

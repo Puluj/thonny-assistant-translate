@@ -40,8 +40,7 @@ def _default_translate(
     content_format: str,
     cancel_event: CancelEvent,
 ) -> TranslationResult:
-    return TranslationHttpClient().translate(
-        config=config,
+    return TranslationHttpClient(config).translate(
         text=text,
         content_format=content_format,
         cancel_event=cancel_event,
