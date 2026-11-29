@@ -28,7 +28,7 @@ from .errors import (
 from .i18n import tr
 from .text_prep import validate_text_length
 
-VALID_CONTENT_FORMATS = frozenset({"plain", "rst"})
+VALID_CONTENT_FORMATS = frozenset({"rst"})
 DEFAULT_POLL_AFTER_SECONDS: float = 2.0
 
 
@@ -50,7 +50,7 @@ class TranslationResult:
     cached: bool
     provider: str | None = None
     model: str | None = None
-    content_format: str = field(default="plain", compare=False)
+    content_format: str = field(default="rst", compare=False)
 
 
 class HttpTransport(Protocol):
@@ -144,7 +144,7 @@ class TranslationHttpClient:
         self,
         text: str,
         *,
-        content_format: str = "plain",
+        content_format: str = "rst",
         cancel_event: CancelEvent | None = None,
     ) -> TranslationResult:
         """Translate text via POST /api/v1/translate with async 202 polling."""
@@ -354,7 +354,7 @@ class TranslationHttpClient:
         data: Mapping[str, Any],
         *,
         default_cached: bool,
-        content_format: str = "plain",
+        content_format: str = "rst",
     ) -> TranslationResult:
         if data.get("status") != "ready":
             raise TranslationProtocolError()

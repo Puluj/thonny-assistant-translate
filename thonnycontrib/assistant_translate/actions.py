@@ -30,10 +30,7 @@ def _default_controller_factory(view: Any) -> TranslationController:
     return TranslationController(
         scheduler=view,
         on_loading=view.show_loading,
-        on_result=lambda result: view.show_translation(
-            result.translated_text,
-            content_format=getattr(result, "content_format", "plain"),
-        ),
+        on_result=lambda result: view.show_translation(result.translated_text),
         on_error=view.show_error,
         is_alive=lambda: bool(is_alive()),
     )

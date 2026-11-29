@@ -88,12 +88,9 @@ class AssistantTranslateView:
         """Display loading indicator in the read-only text widget."""
         set_readonly_text(self.text, tr("Translating..."))
 
-    def show_translation(self, text: str, content_format: str = "plain") -> None:
-        """Display translated text in the read-only text widget."""
-        if content_format == "rst":
-            set_rst_text(self.text, text)
-        else:
-            set_readonly_text(self.text, text)
+    def show_translation(self, text: str) -> None:
+        """Display translated RST text in the read-only text widget."""
+        set_rst_text(self.text, text)
 
     def show_error(self, message: str) -> None:
         """Display sanitized error message in the read-only text widget."""

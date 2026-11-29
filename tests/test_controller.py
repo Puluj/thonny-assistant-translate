@@ -159,7 +159,7 @@ def test_start_translation_success_non_blocking_lifecycle() -> None:
 
     # Worker finishes -> poll_once delivers result and stops after-loop
     threads[0].run_to_completion()
-    assert captured_calls == [("Hello, world!", "plain")]
+    assert captured_calls == [("Hello, world!", "rst")]
     assert results == []  # worker must not touch UI directly
 
     controller.poll_once()

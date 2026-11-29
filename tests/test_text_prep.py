@@ -282,12 +282,22 @@ def test_extract_assistant_payload_single_rst_and_plain_fallback() -> None:
         "rst",
     )
 
-    # Порожній snapshot -> fallback на plain
+    # Порожній snapshot -> fallback тексту як rst
     view_plain = SimpleNamespace(
         _current_snapshot={},
         text=SimpleNamespace(get=lambda *_: "Was it helpful or confusing?\nProgram looks good!\n"),
     )
-    assert extract_assistant_payload(view_plain) == ("Program looks good!", "plain")
+    assert extract_assistant_payload(view_plain) == ("Program looks good!", "rst")
+
+    # Порожні поля в snapshot -> fallback тексту як rst
+    view_empty_snapshot_fields = SimpleNamespace(
+        _current_snapshot={"exception_rst": "  ", "warnings_rst": None},
+        text=SimpleNamespace(get=lambda *_: "The code in main.py looks good"),
+    )
+    assert extract_assistant_payload(view_empty_snapshot_fields) == (
+        "The code in main.py looks good",
+        "rst",
+    )
 
     # Немає тексту -> None
     view_empty = SimpleNamespace(

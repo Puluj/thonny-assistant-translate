@@ -60,8 +60,8 @@ def _strip_rst_prelude(rst_text: str) -> str:
 
 def extract_assistant_payload(
     assistant_view: Any,
-) -> tuple[str, Literal["rst", "plain"]] | None:
-    """Extract RST payload from ``AssistantView._current_snapshot`` or fallback to plain text."""
+) -> tuple[str, Literal["rst"]] | None:
+    """Extract RST payload from ``AssistantView._current_snapshot`` or fallback to ``text`` as RST."""
     if assistant_view is None:
         return None
 
@@ -91,4 +91,4 @@ def extract_assistant_payload(
     prepared = prepare_assistant_text(raw_text)
     if prepared is None:
         return None
-    return prepared, "plain"
+    return prepared, "rst"
