@@ -245,3 +245,26 @@ def test_gitignore_and_p02_default_server_url_invariant() -> None:
     }
     assert {"dist/", "build/", "*.zip", "*.whl"} <= gitignore_lines
     assert DEFAULT_OPTIONS[OPTION_SERVER_URL] == ""
+
+
+def test_bilingual_readme_structure_and_instructions() -> None:
+    readme_path = REPO_ROOT / "README.md"
+    assert readme_path.is_file()
+    content = readme_path.read_text(encoding="utf-8")
+
+    assert "[English](#english)" in content
+    assert "[Українська](#українська)" in content
+    assert "## English" in content
+    assert "## Українська" in content
+
+    en_part, uk_part = content.split("## Українська", maxsplit=1)
+    for section in (en_part, uk_part):
+        assert "thonny-5.0.1-windows-portable-x64" in section
+        assert "Manage plug-ins" in section
+        assert "pip" in section
+        assert "Server URL" in section
+        assert "https://tr-thonny.bala.pp.ua" in section
+        assert "API Key" in section
+        assert "scripts/build_windows_portable.py" in section
+        assert "--api-key" in section
+        assert "-with-key.zip" in section
