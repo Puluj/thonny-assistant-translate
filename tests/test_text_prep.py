@@ -239,3 +239,59 @@ def test_validate_text_length_raises_limit_error_for_custom_max_length() -> None
     assert any(ch.isalpha() for ch in message)
     assert "6" in message
     assert "5" in message
+
+
+def test_extract_assistant_payload_combines_exception_and_warnings_without_duplicate_prelude() -> None:
+    from types import SimpleNamespace
+
+    from thonnycontrib.assistant_translate.text_prep import extract_assistant_payload
+
+    prelude = ".. default-role:: code\n\n.. role:: light\n\n.. role:: remark\n\n"
+    view = SimpleNamespace(
+        _current_snapshot={
+            "exception_rst": prelude + "NameError: x\n============\n\n.. note::\n    Hi\n",
+            "warnings_rst": prelude + "Warnings\n========\n:remark:`1 warning`\n",
+        },
+        text=SimpleNamespace(get=lambda *_: "plain fallback"),
+    )
+
+    payload = extract_assistant_payload(view)
+
+    assert payload is not None
+    text, content_format = payload
+    assert content_format == "rst"
+    assert text.count(".. default-role:: code") == 1
+    assert text.count(".. role:: light") == 1
+    assert text.count(".. role:: remark") == 1
+    assert "NameError: x" in text
+    assert "Warnings\n========" in text
+
+
+def test_extract_assistant_payload_single_rst_and_plain_fallback() -> None:
+    from types import SimpleNamespace
+
+    from thonnycontrib.assistant_translate.text_prep import extract_assistant_payload
+
+    # Лише warnings_rst
+    view_warnings = SimpleNamespace(
+        _current_snapshot={"warnings_rst": ".. default-role:: code\n\nWarnings\n========\n"},
+        text=SimpleNamespace(get=lambda *_: "plain"),
+    )
+    assert extract_assistant_payload(view_warnings) == (
+        ".. default-role:: code\n\nWarnings\n========\n",
+        "rst",
+    )
+
+    # Порожній snapshot -> fallback на plain
+    view_plain = SimpleNamespace(
+        _current_snapshot={},
+        text=SimpleNamespace(get=lambda *_: "Was it helpful or confusing?\nProgram looks good!\n"),
+    )
+    assert extract_assistant_payload(view_plain) == ("Program looks good!", "plain")
+
+    # Немає тексту -> None
+    view_empty = SimpleNamespace(
+        _current_snapshot=None,
+        text=SimpleNamespace(get=lambda *_: "Was it helpful or confusing?"),
+    )
+    assert extract_assistant_payload(view_empty) is None

@@ -16,6 +16,19 @@ def set_readonly_text(text_widget: Any, content: str) -> None:
     text_widget.direct_insert("1.0", content)
 
 
+def set_rst_text(text_widget: Any, rst_content: str) -> None:
+    """Render RST content via `append_rst`, falling back to `set_readonly_text` on failure."""
+    append_rst = getattr(text_widget, "append_rst", None)
+    if callable(append_rst):
+        try:
+            text_widget.direct_delete("1.0", "end")
+            append_rst(rst_content)
+            return
+        except Exception:
+            pass
+    set_readonly_text(text_widget, rst_content)
+
+
 def _default_frame_factory(master: Any, **kwargs: Any) -> Any:
     from tkinter import ttk
 
@@ -75,9 +88,12 @@ class AssistantTranslateView:
         """Display loading indicator in the read-only text widget."""
         set_readonly_text(self.text, tr("Translating..."))
 
-    def show_translation(self, text: str) -> None:
+    def show_translation(self, text: str, content_format: str = "plain") -> None:
         """Display translated text in the read-only text widget."""
-        set_readonly_text(self.text, text)
+        if content_format == "rst":
+            set_rst_text(self.text, text)
+        else:
+            set_readonly_text(self.text, text)
 
     def show_error(self, message: str) -> None:
         """Display sanitized error message in the read-only text widget."""
@@ -95,14 +111,38 @@ class AssistantTranslateView:
 
 def get_translate_view_class() -> type[AssistantTranslateView]:
     """Lazily build the Thonny TextFrame-backed AssistantTranslateView class."""
+    from tkinter import font as tkfont
+
     from thonny import rst_utils, tktextext, ui_utils
+
+    class _AssistantTranslateRstText(rst_utils.RstText):
+        def configure_tags(self) -> None:
+            super().configure_tags()
+            main_font = tkfont.nametofont("TkDefaultFont")
+
+            italic_font = main_font.copy()
+            italic_font.configure(slant="italic", size=main_font.cget("size"))
+
+            h1_font = main_font.copy()
+            h1_font.configure(weight="bold", size=main_font.cget("size"))
+
+            self.tag_configure("h1", font=h1_font, spacing3=0, spacing1=10)
+            self.tag_configure("topic_title", font="TkDefaultFont")
+            self.tag_configure(
+                "topic_body",
+                font=italic_font,
+                spacing1=10,
+                lmargin1=25,
+                lmargin2=25,
+            )
+            self.tag_raise("sel")
 
     class _ThonnyAssistantTranslateView(AssistantTranslateView, tktextext.TextFrame):
         def __init__(self, master: Any) -> None:
             tktextext.TextFrame.__init__(
                 self,
                 master,
-                text_class=rst_utils.RstText,
+                text_class=_AssistantTranslateRstText,
                 horizontal_scrollbar_class=ui_utils.AutoScrollbar,
                 read_only=True,
                 wrap="word",
