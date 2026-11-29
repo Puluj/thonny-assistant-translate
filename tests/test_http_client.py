@@ -1096,15 +1096,56 @@ def test_urllib_transport_maps_timeout_url_error_and_os_error(
         )
 
 
-def test_urllib_transport_is_default_in_translation_http_client() -> None:
-    import inspect
+def test_urllib_transport_is_default_in_translation_http_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.request
 
-    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+    from thonnycontrib.assistant_translate.http_client import (
+        TranslationHttpClient,
+        TranslationResult,
+    )
 
-    sig = inspect.signature(TranslationHttpClient.__init__)
-    assert sig.parameters["transport"].default is None
+    captured: list[tuple[urllib.request.Request, float]] = []
+
+    def fake_urlopen(
+        req: urllib.request.Request,
+        *,
+        timeout: float,
+    ) -> _FakeUrllibResponse:
+        captured.append((req, timeout))
+        return _FakeUrllibResponse(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "id": "tr-default",
+                    "status": "ready",
+                    "translated_text": "Дефолт",
+                    "cached": True,
+                    "provider": "openrouter",
+                    "model": "gpt-4o-mini",
+                }
+            ).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
     client = TranslationHttpClient(_make_config())
-    assert callable(client.translate)
+    result = client.translate("Default transport")
+
+    assert result == TranslationResult(
+        id="tr-default",
+        translated_text="Дефолт",
+        cached=True,
+        provider="openrouter",
+        model="gpt-4o-mini",
+    )
+    assert len(captured) == 1
+    req, timeout = captured[0]
+    assert req.full_url == "https://translate.example.com/api/v1/translate"
+    assert req.get_method() == "POST"
+    assert req.get_header("X-api-key") == "secret-key-123"
+    assert timeout == 10.0
     assert "tkinter" not in sys.modules
     assert "thonny" not in sys.modules

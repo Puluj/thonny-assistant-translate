@@ -78,7 +78,7 @@ class UrllibHttpTransport:
 
     def __init__(
         self,
-        opener: Callable[..., Any] = urllib.request.urlopen,
+        opener: Callable[..., Any] | None = None,
     ) -> None:
         self._opener = opener
 
@@ -96,8 +96,9 @@ class UrllibHttpTransport:
             headers=dict(headers),
             method=method,
         )
+        opener = self._opener if self._opener is not None else urllib.request.urlopen
         try:
-            with self._opener(req, timeout=timeout) as resp:
+            with opener(req, timeout=timeout) as resp:
                 raw_headers = dict(resp.headers.items()) if resp.headers is not None else {}
                 return HttpResponse(
                     status_code=int(resp.status),
