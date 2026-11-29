@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import math
 import time
@@ -50,6 +50,7 @@ class TranslationResult:
     cached: bool
     provider: str | None = None
     model: str | None = None
+    content_format: str = field(default="plain", compare=False)
 
 
 class HttpTransport(Protocol):
@@ -187,7 +188,11 @@ class TranslationHttpClient:
 
         data = self._decode_json_object(response.body)
         if response.status_code == 200:
-            return self._parse_ready_result(data, default_cached=True)
+            return self._parse_ready_result(
+                data,
+                default_cached=True,
+                content_format=content_format,
+            )
 
         status = data.get("status")
         if status not in {"pending", "processing"}:
@@ -221,7 +226,11 @@ class TranslationHttpClient:
             poll_data = self._decode_json_object(poll_response.body)
             poll_status = poll_data.get("status")
             if poll_status == "ready":
-                return self._parse_ready_result(poll_data, default_cached=False)
+                return self._parse_ready_result(
+                    poll_data,
+                    default_cached=False,
+                    content_format=content_format,
+                )
             if poll_status in {"pending", "processing"}:
                 poll_after = self._parse_poll_after(poll_data.get("poll_after_seconds"))
                 continue
@@ -345,6 +354,7 @@ class TranslationHttpClient:
         data: Mapping[str, Any],
         *,
         default_cached: bool,
+        content_format: str = "plain",
     ) -> TranslationResult:
         if data.get("status") != "ready":
             raise TranslationProtocolError()
@@ -369,4 +379,5 @@ class TranslationHttpClient:
             cached=raw_cached,
             provider=provider,
             model=model,
+            content_format=content_format,
         )

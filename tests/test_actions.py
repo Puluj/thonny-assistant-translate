@@ -41,6 +41,7 @@ class FakeTranslateView:
     def __init__(self) -> None:
         self.loading_calls = 0
         self.translations: list[str] = []
+        self.translation_formats: list[str] = []
         self.errors: list[str] = []
         self.bound_controllers: list[Any] = []
 
@@ -50,8 +51,9 @@ class FakeTranslateView:
     def show_loading(self) -> None:
         self.loading_calls += 1
 
-    def show_translation(self, text: str) -> None:
+    def show_translation(self, text: str, content_format: str = "plain") -> None:
         self.translations.append(text)
+        self.translation_formats.append(content_format)
 
     def show_error(self, message: str) -> None:
         self.errors.append(message)
@@ -307,3 +309,49 @@ def test_handle_workbench_ready_and_show_view_inject_button_only_for_assistant_v
     )
     assert len(attached) == 2
     assert attached[1][0] is other_assistant_view
+
+
+def test_translate_from_assistant_uses_rst_from_snapshot_and_passes_content_format() -> None:
+    rst_doc = ".. default-role:: code\n\nNameError: x\n============\n"
+    assistant_view = FakeAssistantView("plain fallback")
+    assistant_view._current_snapshot = {"exception_rst": rst_doc}
+
+    wb = FakeWorkbench(assistant_view=assistant_view)
+    wb.set_option(OPTION_SERVER_URL, "https://translate.example.com")
+    wb.set_option(OPTION_API_KEY, "secret-key")
+
+    controllers: list[FakeController] = []
+
+    def _factory(view: FakeTranslateView) -> FakeController:
+        ctrl = FakeController(view)
+        controllers.append(ctrl)
+        return ctrl
+
+    coordinator = TranslateCoordinator(wb, controller_factory=_factory)
+    assert coordinator.can_translate() is True
+
+    coordinator.translate_from_assistant()
+
+    assert len(controllers) == 1
+    assert len(controllers[0].started_calls) == 1
+    started_text, _cfg, started_format = controllers[0].started_calls[0]
+    assert started_text == rst_doc
+    assert started_format == "rst"
+
+
+def test_default_controller_factory_forwards_content_format_to_view() -> None:
+    from thonnycontrib.assistant_translate.actions import _default_controller_factory
+    from thonnycontrib.assistant_translate.http_client import TranslationResult
+
+    view = FakeTranslateView()
+    controller = _default_controller_factory(view)
+    result = TranslationResult(
+        id="req-1",
+        translated_text="Перекладений RST",
+        cached=False,
+        content_format="rst",
+    )
+    controller._on_result(result)
+
+    assert view.translations == ["Перекладений RST"]
+    assert view.translation_formats == ["rst"]

@@ -13,7 +13,7 @@ from .config import (
 )
 from .controller import TranslationController
 from .errors import PluginConfigError, TextLengthLimitError
-from .text_prep import prepare_assistant_text, validate_text_length
+from .text_prep import extract_assistant_payload, validate_text_length
 
 CONFIG_PAGE_KEY = "assistant_translate"
 TRANSLATE_VIEW_ID = "AssistantTranslateView"
@@ -30,7 +30,10 @@ def _default_controller_factory(view: Any) -> TranslationController:
     return TranslationController(
         scheduler=view,
         on_loading=view.show_loading,
-        on_result=lambda result: view.show_translation(result.translated_text),
+        on_result=lambda result: view.show_translation(
+            result.translated_text,
+            content_format=getattr(result, "content_format", "plain"),
+        ),
         on_error=view.show_error,
         is_alive=lambda: bool(is_alive()),
     )
@@ -59,13 +62,14 @@ class TranslateCoordinator:
 
     def can_translate(self) -> bool:
         """Return True when AssistantView exists and has non-boilerplate text."""
-        return self._read_prepared_assistant_text() is not None
+        return self._read_assistant_payload() is not None
 
     def translate_from_assistant(self) -> None:
         """Read AssistantView text on UI thread, validate, and start background translation."""
-        prepared = self._read_prepared_assistant_text()
-        if prepared is None:
+        payload = self._read_assistant_payload()
+        if payload is None:
             return
+        prepared, content_format = payload
 
         try:
             validate_text_length(prepared)
@@ -84,7 +88,7 @@ class TranslateCoordinator:
 
         view = self._workbench.show_view(TRANSLATE_VIEW_ID, set_focus=False)
         controller = self._get_or_create_controller(view)
-        controller.start_translation(prepared, config=config, content_format="plain")
+        controller.start_translation(prepared, config=config, content_format=content_format)
 
     def handle_workbench_ready(self, event: Any = None) -> None:
         """Attach the Translate button if AssistantView was already instantiated at startup."""
@@ -112,15 +116,8 @@ class TranslateCoordinator:
         except RuntimeError:
             return None
 
-    def _read_prepared_assistant_text(self) -> str | None:
-        view = self._get_assistant_view()
-        if view is None:
-            return None
-        text_widget = getattr(view, "text", None)
-        if text_widget is None:
-            return None
-        raw_text = text_widget.get("1.0", "end-1c")
-        return prepare_assistant_text(raw_text)
+    def _read_assistant_payload(self) -> tuple[str, str] | None:
+        return extract_assistant_payload(self._get_assistant_view())
 
     def _try_show_options(self) -> bool:
         show_options = getattr(self._workbench, "show_options", None)
