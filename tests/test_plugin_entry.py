@@ -224,3 +224,72 @@ def test_load_plugin_isolates_add_view_exception_on_full_workbench(caplog: Any) 
     assert len(matching) == 1
     assert matching[0].exc_info is not None
     assert "add_view failed" in str(matching[0].exc_info[1])
+
+
+class _FakeWorkbenchWithConfigPage(_FakeFullWorkbench):
+    def __init__(
+        self,
+        *,
+        assistant_view: Any = None,
+        raise_on_add_config_page: Exception | None = None,
+    ) -> None:
+        super().__init__(assistant_view=assistant_view)
+        self.raise_on_add_config_page = raise_on_add_config_page
+        self.added_config_pages: list[tuple[str, str, type[Any], int]] = []
+
+    def add_configuration_page(
+        self,
+        key: str,
+        title: str,
+        page_class: type[Any],
+        order: int = 90,
+    ) -> None:
+        if self.raise_on_add_config_page is not None:
+            raise self.raise_on_add_config_page
+        self.added_config_pages.append((key, title, page_class, order))
+
+
+class _DummyConfigPage:
+    pass
+
+
+def test_load_plugin_registers_config_page_with_order_85() -> None:
+    wb = _FakeWorkbenchWithConfigPage()
+
+    result = load_plugin(
+        workbench_provider=lambda: wb,
+        view_class=_DummyTranslateView,
+        config_page_class=_DummyConfigPage,
+    )
+
+    assert result is None
+    assert "tkinter" not in sys.modules
+    assert "thonny" not in sys.modules
+    assert wb.get_view_calls == []
+    assert wb.added_config_pages == [
+        ("assistant_translate", "Assistant Translation", _DummyConfigPage, 85)
+    ]
+
+
+def test_load_plugin_isolates_add_configuration_page_exception(caplog: Any) -> None:
+    caplog.set_level(logging.ERROR, logger="thonnycontrib.assistant_translate")
+    wb = _FakeWorkbenchWithConfigPage(
+        raise_on_add_config_page=RuntimeError("add_configuration_page failed")
+    )
+
+    result = load_plugin(
+        workbench_provider=lambda: wb,
+        view_class=_DummyTranslateView,
+        config_page_class=_DummyConfigPage,
+    )
+
+    assert result is None
+    matching = [
+        record
+        for record in caplog.records
+        if record.name == "thonnycontrib.assistant_translate"
+        and record.levelno == logging.ERROR
+    ]
+    assert len(matching) == 1
+    assert matching[0].exc_info is not None
+    assert "add_configuration_page failed" in str(matching[0].exc_info[1])

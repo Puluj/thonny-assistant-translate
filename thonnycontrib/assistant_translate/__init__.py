@@ -8,6 +8,7 @@ from typing import Any
 
 from .actions import COMMAND_TRANSLATE_ASSISTANT, TranslateCoordinator
 from .config import ConfigStore, register_default_options
+from .config_page import CONFIG_PAGE_KEY, CONFIG_PAGE_ORDER, get_config_page_class
 from .i18n import tr
 from .ui import attach_translate_button, get_translate_view_class
 
@@ -26,6 +27,7 @@ def load_plugin(
     *,
     view_class: type[Any] | None = None,
     attach_button_fn: Callable[[Any, Callable[[], None]], Any] | None = None,
+    config_page_class: type[Any] | None = None,
 ) -> None:
     """Register plugin options, view, command, and UI event bindings safely."""
     try:
@@ -62,5 +64,17 @@ def load_plugin(
         )
         wb.bind("ShowView", coordinator.handle_show_view, True)
         wb.bind("WorkbenchReady", coordinator.handle_workbench_ready, True)
+        if callable(getattr(wb, "add_configuration_page", None)):
+            resolved_config_page_class = (
+                config_page_class
+                if config_page_class is not None
+                else get_config_page_class()
+            )
+            wb.add_configuration_page(
+                CONFIG_PAGE_KEY,
+                tr("Assistant Translation"),
+                resolved_config_page_class,
+                order=CONFIG_PAGE_ORDER,
+            )
     except Exception:
         logger.exception("Failed to initialize assistant_translate plugin.")
