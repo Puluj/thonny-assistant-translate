@@ -310,3 +310,307 @@ def test_isolation_http_client_and_errors_do_not_import_tkinter_or_thonny() -> N
     assert hasattr(http_client, "TranslationHttpClient")
     assert hasattr(http_client, "HttpResponse")
     assert hasattr(http_client, "TranslationResult")
+
+
+def test_polling_202_through_pending_and_processing_to_ready() -> None:
+    from thonnycontrib.assistant_translate.http_client import (
+        TranslationHttpClient,
+        TranslationResult,
+    )
+
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job/42?a=1",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 2,
+                },
+            ),
+            _json_response(
+                200,
+                {
+                    "id": "job/42?a=1",
+                    "status": "processing",
+                    "poll_after_seconds": 3,
+                },
+            ),
+            _json_response(
+                200,
+                {
+                    "id": "job/42?a=1",
+                    "status": "ready",
+                    "translated_text": "Переклад готовий",
+                    "provider": "openrouter",
+                    "model": "openai/gpt-4o-mini",
+                },
+            ),
+        ]
+    )
+    clock = FakeClock(start=100.0)
+    client = TranslationHttpClient(
+        _make_config(http_timeout_seconds=10, max_wait_seconds=60),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    result = client.translate("Hello world")
+
+    assert result == TranslationResult(
+        id="job/42?a=1",
+        translated_text="Переклад готовий",
+        cached=False,
+        provider="openrouter",
+        model="openai/gpt-4o-mini",
+    )
+    assert clock.sleeps == [2.0, 3.0]
+    assert len(transport.requests) == 3
+    assert transport.requests[0].method == "POST"
+    assert transport.requests[1].method == "GET"
+    assert (
+        transport.requests[1].url
+        == "https://translate.example.com/api/v1/translations/job%2F42%3Fa%3D1"
+    )
+    assert transport.requests[1].headers == {
+        "Accept": "application/json",
+        "X-API-Key": "secret-key-123",
+    }
+    assert transport.requests[1].body is None
+    assert transport.requests[1].timeout == 10.0
+    assert transport.requests[2].method == "GET"
+    assert (
+        transport.requests[2].url
+        == "https://translate.example.com/api/v1/translations/job%2F42%3Fa%3D1"
+    )
+
+
+@pytest.mark.parametrize("bad_poll_after", [None, 0, -1, "bad", True])
+def test_polling_invalid_or_missing_poll_after_seconds_uses_default_two_seconds(
+    bad_poll_after: Any,
+) -> None:
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    post_payload: dict[str, Any] = {
+        "id": "job-1",
+        "status": "pending",
+        "cached": False,
+    }
+    if bad_poll_after is not None:
+        post_payload["poll_after_seconds"] = bad_poll_after
+
+    transport = FakeHttpTransport(
+        [
+            _json_response(202, post_payload),
+            _json_response(
+                200,
+                {
+                    "id": "job-1",
+                    "status": "ready",
+                    "translated_text": "Готово",
+                },
+            ),
+        ]
+    )
+    clock = FakeClock(start=10.0)
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    result = client.translate("Hello")
+
+    assert result.translated_text == "Готово"
+    assert result.cached is False
+    assert clock.sleeps == [2.0]
+
+
+def test_cancel_before_post_raises_without_http_request() -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationCancelledError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    transport = FakeHttpTransport([])
+    cancel_event = FakeCancelEvent(initially_set=True)
+    client = TranslationHttpClient(_make_config(), transport=transport)
+
+    with pytest.raises(TranslationCancelledError):
+        client.translate("Hello", cancel_event=cancel_event)
+
+    assert transport.requests == []
+    assert cancel_event.waits == []
+
+
+def test_cancel_immediately_after_202_raises_without_polling() -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationCancelledError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    clock = FakeClock()
+    cancel_event = FakeCancelEvent(clock=clock)
+
+    def _set_on_post(_req: RecordedRequest) -> None:
+        cancel_event.set()
+
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job-2",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 2,
+                },
+            )
+        ],
+        on_request=_set_on_post,
+    )
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(TranslationCancelledError):
+        client.translate("Hello", cancel_event=cancel_event)
+
+    assert len(transport.requests) == 1
+    assert transport.requests[0].method == "POST"
+    assert cancel_event.waits == []
+
+
+def test_cancel_during_polling_wait_raises_without_next_get() -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationCancelledError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    clock = FakeClock()
+    cancel_event = FakeCancelEvent(clock=clock, set_on_wait_call=1)
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job-3",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 2,
+                },
+            )
+        ]
+    )
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(TranslationCancelledError):
+        client.translate("Hello", cancel_event=cancel_event)
+
+    assert len(transport.requests) == 1
+    assert cancel_event.waits == [2.0]
+    assert clock.sleeps == []
+
+
+def test_cancel_before_subsequent_get_raises_without_extra_request() -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationCancelledError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    clock = FakeClock()
+    cancel_event = FakeCancelEvent(clock=clock)
+
+    def _on_request(req: RecordedRequest) -> None:
+        if req.method == "GET":
+            cancel_event.set()
+
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job-4",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 2,
+                },
+            ),
+            _json_response(
+                200,
+                {
+                    "id": "job-4",
+                    "status": "processing",
+                    "poll_after_seconds": 2,
+                },
+            ),
+        ],
+        on_request=_on_request,
+    )
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(TranslationCancelledError):
+        client.translate("Hello", cancel_event=cancel_event)
+
+    assert [req.method for req in transport.requests] == ["POST", "GET"]
+    assert cancel_event.waits == [2.0]
+
+
+def test_deadline_max_wait_seconds_caps_sleep_and_request_timeout_and_raises_timeout() -> (
+    None
+):
+    from thonnycontrib.assistant_translate.errors import TranslationTimeoutError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    clock = FakeClock(start=100.0)
+
+    def _on_request(req: RecordedRequest) -> None:
+        # Simulate each network round-trip taking 1.5s
+        clock.now += 1.5
+
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job-5",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 3,
+                },
+            ),
+            _json_response(
+                200,
+                {
+                    "id": "job-5",
+                    "status": "processing",
+                    "poll_after_seconds": 3,
+                },
+            ),
+        ],
+        on_request=_on_request,
+    )
+    client = TranslationHttpClient(
+        _make_config(http_timeout_seconds=10, max_wait_seconds=5),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(TranslationTimeoutError):
+        client.translate("Hello")
+
+    # Start: 100.0, deadline: 105.0
+    # POST timeout=5.0, takes 1.5s -> now=101.5, remaining=3.5
+    # sleep(min(3.0, 3.5)) -> 3.0s -> now=104.5, remaining=0.5
+    # GET timeout=min(10.0, 0.5)=0.5, takes 1.5s -> now=106.0, remaining=-1.0 <= 0 -> TimeoutError
+    assert [req.timeout for req in transport.requests] == [5.0, 0.5]
+    assert clock.sleeps == [3.0]

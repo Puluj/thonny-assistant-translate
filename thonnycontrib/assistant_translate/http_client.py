@@ -4,15 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import time
 from typing import Any, Callable, Mapping, Protocol
+from urllib.parse import quote
 
 from .config import PluginConfig
-from .errors import TranslationProtocolError, TranslationRequestError
+from .errors import (
+    TranslationCancelledError,
+    TranslationProtocolError,
+    TranslationRequestError,
+    TranslationTimeoutError,
+)
 from .i18n import tr
 from .text_prep import validate_text_length
 
 VALID_CONTENT_FORMATS = frozenset({"plain", "rst"})
+DEFAULT_POLL_AFTER_SECONDS: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -57,7 +65,7 @@ class CancelEvent(Protocol):
 
 
 class TranslationHttpClient:
-    """Headless HTTP client implementing POST /api/v1/translate."""
+    """Headless HTTP client implementing POST /api/v1/translate and polling."""
 
     def __init__(
         self,
@@ -79,7 +87,7 @@ class TranslationHttpClient:
         content_format: str = "plain",
         cancel_event: CancelEvent | None = None,
     ) -> TranslationResult:
-        """Translate text via POST /api/v1/translate."""
+        """Translate text via POST /api/v1/translate with async 202 polling."""
         if not isinstance(text, str) or not text.strip():
             raise TranslationRequestError(tr("Text to translate must not be empty."))
         if content_format not in VALID_CONTENT_FORMATS:
@@ -89,10 +97,12 @@ class TranslationHttpClient:
                 )
             )
         validate_text_length(text)
+        self._check_cancelled(cancel_event)
 
+        deadline = self._monotonic() + float(self._config.max_wait_seconds)
         base_url = self._config.server_url.rstrip("/")
         post_url = f"{base_url}/api/v1/translate"
-        headers = {
+        post_headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
             "X-API-Key": self._config.api_key,
@@ -109,14 +119,89 @@ class TranslationHttpClient:
         response = self._transport.request(
             "POST",
             post_url,
-            headers,
+            post_headers,
             payload,
-            float(self._config.http_timeout_seconds),
+            self._compute_request_timeout(deadline),
         )
         data = self._decode_json_object(response.body)
         if response.status_code == 200:
             return self._parse_ready_result(data, default_cached=True)
-        raise TranslationProtocolError()
+        if response.status_code != 202:
+            raise TranslationProtocolError()
+
+        status = data.get("status")
+        if status not in {"pending", "processing"}:
+            raise TranslationProtocolError()
+        translation_id = data.get("id")
+        if not isinstance(translation_id, str) or not translation_id:
+            raise TranslationProtocolError()
+
+        poll_after = self._parse_poll_after(data.get("poll_after_seconds"))
+        get_url = f"{base_url}/api/v1/translations/{quote(translation_id, safe='')}"
+        get_headers = {
+            "Accept": "application/json",
+            "X-API-Key": self._config.api_key,
+        }
+
+        while True:
+            self._check_cancelled(cancel_event)
+            self._wait_before_poll(poll_after, deadline, cancel_event)
+            self._check_cancelled(cancel_event)
+
+            poll_response = self._transport.request(
+                "GET",
+                get_url,
+                get_headers,
+                None,
+                self._compute_request_timeout(deadline),
+            )
+            poll_data = self._decode_json_object(poll_response.body)
+            if poll_response.status_code != 200:
+                raise TranslationProtocolError()
+
+            poll_status = poll_data.get("status")
+            if poll_status == "ready":
+                return self._parse_ready_result(poll_data, default_cached=False)
+            if poll_status in {"pending", "processing"}:
+                poll_after = self._parse_poll_after(poll_data.get("poll_after_seconds"))
+                continue
+            raise TranslationProtocolError()
+
+    @staticmethod
+    def _check_cancelled(cancel_event: CancelEvent | None) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranslationCancelledError()
+
+    def _compute_request_timeout(self, deadline: float) -> float:
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            raise TranslationTimeoutError()
+        return min(float(self._config.http_timeout_seconds), remaining)
+
+    def _wait_before_poll(
+        self,
+        poll_after: float,
+        deadline: float,
+        cancel_event: CancelEvent | None,
+    ) -> None:
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            raise TranslationTimeoutError()
+        delay = min(poll_after, remaining)
+        if cancel_event is not None:
+            if cancel_event.wait(delay):
+                raise TranslationCancelledError()
+        else:
+            self._sleep(delay)
+
+    @staticmethod
+    def _parse_poll_after(raw_value: Any) -> float:
+        if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+            return DEFAULT_POLL_AFTER_SECONDS
+        value = float(raw_value)
+        if not math.isfinite(value) or value <= 0:
+            return DEFAULT_POLL_AFTER_SECONDS
+        return value
 
     @staticmethod
     def _decode_json_object(raw_body: bytes) -> dict[str, Any]:
