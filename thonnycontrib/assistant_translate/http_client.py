@@ -7,13 +7,21 @@ import json
 import math
 import time
 from typing import Any, Callable, Mapping, Protocol
+import urllib.error
 from urllib.parse import quote
 
 from .config import PluginConfig
 from .errors import (
+    TranslationAuthError,
     TranslationCancelledError,
+    TranslationNetworkError,
+    TranslationNotFoundError,
+    TranslationPayloadTooLargeError,
     TranslationProtocolError,
+    TranslationProviderError,
+    TranslationRateLimitError,
     TranslationRequestError,
+    TranslationServerError,
     TranslationTimeoutError,
 )
 from .i18n import tr
@@ -116,18 +124,19 @@ class TranslationHttpClient:
             }
         ).encode("utf-8")
 
-        response = self._transport.request(
+        response = self._send_request(
             "POST",
             post_url,
             post_headers,
             payload,
             self._compute_request_timeout(deadline),
         )
+        if response.status_code not in {200, 202}:
+            self._raise_for_http_status(response)
+
         data = self._decode_json_object(response.body)
         if response.status_code == 200:
             return self._parse_ready_result(data, default_cached=True)
-        if response.status_code != 202:
-            raise TranslationProtocolError()
 
         status = data.get("status")
         if status not in {"pending", "processing"}:
@@ -148,24 +157,91 @@ class TranslationHttpClient:
             self._wait_before_poll(poll_after, deadline, cancel_event)
             self._check_cancelled(cancel_event)
 
-            poll_response = self._transport.request(
+            poll_response = self._send_request(
                 "GET",
                 get_url,
                 get_headers,
                 None,
                 self._compute_request_timeout(deadline),
             )
-            poll_data = self._decode_json_object(poll_response.body)
             if poll_response.status_code != 200:
-                raise TranslationProtocolError()
+                self._raise_for_http_status(poll_response)
 
+            poll_data = self._decode_json_object(poll_response.body)
             poll_status = poll_data.get("status")
             if poll_status == "ready":
                 return self._parse_ready_result(poll_data, default_cached=False)
             if poll_status in {"pending", "processing"}:
                 poll_after = self._parse_poll_after(poll_data.get("poll_after_seconds"))
                 continue
+            if poll_status == "failed":
+                self._raise_for_failed_status(poll_data)
             raise TranslationProtocolError()
+
+    def _send_request(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None,
+        timeout: float,
+    ) -> HttpResponse:
+        try:
+            return self._transport.request(method, url, headers, body, timeout)
+        except urllib.error.HTTPError as exc:
+            raw_headers = dict(exc.headers.items()) if exc.headers is not None else {}
+            raw_body = exc.read() if hasattr(exc, "read") else b""
+            return HttpResponse(
+                status_code=int(exc.code),
+                headers=raw_headers,
+                body=raw_body,
+            )
+        except TimeoutError as exc:
+            raise TranslationTimeoutError() from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise TranslationTimeoutError() from exc
+            raise TranslationNetworkError() from exc
+        except OSError as exc:
+            raise TranslationNetworkError() from exc
+
+    @staticmethod
+    def _raise_for_http_status(response: HttpResponse) -> None:
+        code = response.status_code
+        if code in {400, 422}:
+            raise TranslationRequestError(status_code=code)
+        if code in {401, 403}:
+            raise TranslationAuthError(status_code=code)
+        if code == 404:
+            raise TranslationNotFoundError(status_code=code)
+        if code == 413:
+            raise TranslationPayloadTooLargeError(status_code=code)
+        if code == 429:
+            retry_after = TranslationHttpClient._parse_retry_after(response.headers)
+            raise TranslationRateLimitError(status_code=429, retry_after=retry_after)
+        raise TranslationServerError(status_code=code)
+
+    @staticmethod
+    def _parse_retry_after(headers: Mapping[str, str]) -> int | None:
+        for key, value in headers.items():
+            if key.lower() == "retry-after":
+                try:
+                    parsed = int(value.strip())
+                except (AttributeError, ValueError):
+                    return None
+                return parsed if parsed >= 0 else None
+        return None
+
+    @staticmethod
+    def _raise_for_failed_status(poll_data: Mapping[str, Any]) -> None:
+        error_code = poll_data.get("error_code")
+        if not isinstance(error_code, str) or not error_code:
+            raise TranslationProtocolError()
+        if error_code == "rate_limited":
+            raise TranslationRateLimitError(error_code="rate_limited")
+        if error_code == "timeout":
+            raise TranslationTimeoutError(error_code="timeout")
+        raise TranslationProviderError(error_code=error_code)
 
     @staticmethod
     def _check_cancelled(cancel_event: CancelEvent | None) -> None:

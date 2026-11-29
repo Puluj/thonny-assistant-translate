@@ -614,3 +614,332 @@ def test_deadline_max_wait_seconds_caps_sleep_and_request_timeout_and_raises_tim
     # GET timeout=min(10.0, 0.5)=0.5, takes 1.5s -> now=106.0, remaining=-1.0 <= 0 -> TimeoutError
     assert [req.timeout for req in transport.requests] == [5.0, 0.5]
     assert clock.sleeps == [3.0]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_cls_name"),
+    [
+        (400, "TranslationRequestError"),
+        (422, "TranslationRequestError"),
+        (401, "TranslationAuthError"),
+        (403, "TranslationAuthError"),
+        (404, "TranslationNotFoundError"),
+        (413, "TranslationPayloadTooLargeError"),
+        (500, "TranslationServerError"),
+        (503, "TranslationServerError"),
+        (418, "TranslationServerError"),
+    ],
+)
+def test_http_error_status_mapping_on_post(
+    status_code: int,
+    expected_cls_name: str,
+) -> None:
+    from thonnycontrib.assistant_translate import errors
+    from thonnycontrib.assistant_translate.http_client import (
+        HttpResponse,
+        TranslationHttpClient,
+    )
+
+    expected_cls = getattr(errors, expected_cls_name)
+    transport = FakeHttpTransport(
+        [
+            HttpResponse(
+                status_code=status_code,
+                headers={"Content-Type": "application/json"},
+                body=b'{"error": "boom"}',
+            )
+        ]
+    )
+    client = TranslationHttpClient(_make_config(), transport=transport)
+
+    with pytest.raises(expected_cls) as exc_info:
+        client.translate("Hello")
+
+    assert exc_info.value.status_code == status_code
+    assert len(transport.requests) == 1
+
+
+def test_http_error_on_get_stops_polling_immediately() -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationNotFoundError
+    from thonnycontrib.assistant_translate.http_client import (
+        HttpResponse,
+        TranslationHttpClient,
+    )
+
+    clock = FakeClock()
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job-404",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 2,
+                },
+            ),
+            HttpResponse(
+                status_code=404,
+                headers={"Content-Type": "application/json"},
+                body=b'{"error": "not found"}',
+            ),
+        ]
+    )
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(TranslationNotFoundError) as exc_info:
+        client.translate("Hello")
+
+    assert exc_info.value.status_code == 404
+    assert [req.method for req in transport.requests] == ["POST", "GET"]
+    assert clock.sleeps == [2.0]
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_retry_after"),
+    [
+        ({"retry-after": "15"}, 15),
+        ({"Retry-After": "0"}, 0),
+        ({"RETRY-AFTER": "abc"}, None),
+        ({"Retry-After": "-5"}, None),
+        ({}, None),
+    ],
+)
+def test_http_error_429_parses_retry_after_case_insensitively(
+    headers: dict[str, str],
+    expected_retry_after: int | None,
+) -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationRateLimitError
+    from thonnycontrib.assistant_translate.http_client import (
+        HttpResponse,
+        TranslationHttpClient,
+    )
+
+    transport = FakeHttpTransport(
+        [HttpResponse(status_code=429, headers=headers, body=b'{"error": "limit"}')]
+    )
+    client = TranslationHttpClient(_make_config(), transport=transport)
+
+    with pytest.raises(TranslationRateLimitError) as exc_info:
+        client.translate("Hello")
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.retry_after == expected_retry_after
+
+
+def test_http_error_raised_as_urllib_http_error_is_mapped() -> None:
+    from email.message import Message
+    from io import BytesIO
+    import urllib.error
+
+    from thonnycontrib.assistant_translate.errors import TranslationAuthError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    hdrs = Message()
+    hdrs["Content-Type"] = "application/json"
+    err = urllib.error.HTTPError(
+        "https://translate.example.com/api/v1/translate",
+        401,
+        "Unauthorized",
+        hdrs,
+        BytesIO(b'{"error": "invalid key"}'),
+    )
+    transport = FakeHttpTransport([err])
+    client = TranslationHttpClient(_make_config(), transport=transport)
+
+    with pytest.raises(TranslationAuthError) as exc_info:
+        client.translate("Hello")
+
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("error_code", "expected_cls_name"),
+    [
+        ("rate_limited", "TranslationRateLimitError"),
+        ("timeout", "TranslationTimeoutError"),
+        ("provider_unavailable", "TranslationProviderError"),
+        ("provider_error", "TranslationProviderError"),
+        ("unexpected_backend_code", "TranslationProviderError"),
+    ],
+)
+def test_failed_status_mapping_stops_polling(
+    error_code: str,
+    expected_cls_name: str,
+) -> None:
+    from thonnycontrib.assistant_translate import errors
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    expected_cls = getattr(errors, expected_cls_name)
+    clock = FakeClock()
+    transport = FakeHttpTransport(
+        [
+            _json_response(
+                202,
+                {
+                    "id": "job-fail",
+                    "status": "pending",
+                    "cached": False,
+                    "poll_after_seconds": 2,
+                },
+            ),
+            _json_response(
+                200,
+                {
+                    "id": "job-fail",
+                    "status": "failed",
+                    "error_code": error_code,
+                    "error_message": "backend failed",
+                },
+            ),
+        ]
+    )
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(expected_cls) as exc_info:
+        client.translate("Hello")
+
+    assert exc_info.value.error_code == error_code
+    assert [req.method for req in transport.requests] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        pytest.param(
+            lambda: [
+                __import__(
+                    "thonnycontrib.assistant_translate.http_client",
+                    fromlist=["HttpResponse"],
+                ).HttpResponse(status_code=200, headers={}, body=b"not-json")
+            ],
+            id="non-json-bytes",
+        ),
+        pytest.param(
+            lambda: [_json_response(200, ["unexpected", "list"])],
+            id="json-list-instead-of-object",
+        ),
+        pytest.param(
+            lambda: [_json_response(200, {"status": "ready", "translated_text": "hi"})],
+            id="post-200-missing-id",
+        ),
+        pytest.param(
+            lambda: [_json_response(200, {"id": "1", "status": "ready"})],
+            id="post-200-missing-translated-text",
+        ),
+        pytest.param(
+            lambda: [
+                _json_response(
+                    200, {"id": "1", "status": "pending", "translated_text": "hi"}
+                )
+            ],
+            id="post-200-wrong-status",
+        ),
+        pytest.param(
+            lambda: [_json_response(202, {"status": "pending"})],
+            id="post-202-missing-id",
+        ),
+        pytest.param(
+            lambda: [_json_response(202, {"id": "1", "status": "ready"})],
+            id="post-202-invalid-status",
+        ),
+        pytest.param(
+            lambda: [
+                _json_response(202, {"id": "1", "status": "pending"}),
+                _json_response(200, {"id": "1", "status": "unknown_status"}),
+            ],
+            id="get-200-unknown-status",
+        ),
+        pytest.param(
+            lambda: [
+                _json_response(202, {"id": "1", "status": "pending"}),
+                _json_response(200, {"id": "1", "status": "failed"}),
+            ],
+            id="get-200-failed-missing-error-code",
+        ),
+    ],
+)
+def test_protocol_error_for_malformed_json_and_invalid_payloads(
+    responses: Callable[[], list[Any]],
+) -> None:
+    from thonnycontrib.assistant_translate.errors import TranslationProtocolError
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    clock = FakeClock()
+    transport = FakeHttpTransport(responses())
+    client = TranslationHttpClient(
+        _make_config(),
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    with pytest.raises(TranslationProtocolError):
+        client.translate("Hello")
+
+
+def test_api_key_never_leaks_in_any_error_message_or_repr() -> None:
+    import urllib.error
+
+    from thonnycontrib.assistant_translate.errors import TranslationError
+    from thonnycontrib.assistant_translate.http_client import (
+        HttpResponse,
+        TranslationHttpClient,
+    )
+
+    secret = "super-secret-api-key-9999"
+    cfg = _make_config(api_key=secret)
+    cases: list[list[Any]] = [
+        [
+            HttpResponse(
+                status_code=401,
+                headers={},
+                body=f'{{"error": "bad key {secret}"}}'.encode("utf-8"),
+            )
+        ],
+        [
+            HttpResponse(
+                status_code=500,
+                headers={},
+                body=f"internal error for {secret}".encode("utf-8"),
+            )
+        ],
+        [
+            _json_response(202, {"id": "1", "status": "pending"}),
+            _json_response(
+                200,
+                {
+                    "id": "1",
+                    "status": "failed",
+                    "error_code": "provider_error",
+                    "error_message": f"leaked {secret}",
+                },
+            ),
+        ],
+        [HttpResponse(status_code=200, headers={}, body=f"not json {secret}".encode())],
+        [TimeoutError(f"timed out with {secret}")],
+        [urllib.error.URLError(f"cannot reach host with {secret}")],
+    ]
+
+    for outcomes in cases:
+        clock = FakeClock()
+        client = TranslationHttpClient(
+            cfg,
+            transport=FakeHttpTransport(outcomes),
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+        with pytest.raises(TranslationError) as exc_info:
+            client.translate("Hello")
+        assert secret not in str(exc_info.value)
+        assert secret not in repr(exc_info.value)
