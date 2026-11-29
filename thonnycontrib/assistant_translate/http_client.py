@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Mapping, Protocol
 import urllib.error
 from urllib.parse import quote
+import urllib.request
 
 from .config import PluginConfig
 from .errors import (
@@ -72,6 +73,55 @@ class CancelEvent(Protocol):
     def wait(self, timeout: float) -> bool: ...
 
 
+class UrllibHttpTransport:
+    """Standard-library urllib.request implementation of HttpTransport."""
+
+    def __init__(
+        self,
+        opener: Callable[..., Any] = urllib.request.urlopen,
+    ) -> None:
+        self._opener = opener
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None,
+        timeout: float,
+    ) -> HttpResponse:
+        req = urllib.request.Request(
+            url=url,
+            data=body,
+            headers=dict(headers),
+            method=method,
+        )
+        try:
+            with self._opener(req, timeout=timeout) as resp:
+                raw_headers = dict(resp.headers.items()) if resp.headers is not None else {}
+                return HttpResponse(
+                    status_code=int(resp.status),
+                    headers=raw_headers,
+                    body=resp.read(),
+                )
+        except urllib.error.HTTPError as exc:
+            raw_headers = dict(exc.headers.items()) if exc.headers is not None else {}
+            raw_body = exc.read() if hasattr(exc, "read") else b""
+            return HttpResponse(
+                status_code=int(exc.code),
+                headers=raw_headers,
+                body=raw_body,
+            )
+        except TimeoutError as exc:
+            raise TranslationTimeoutError() from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise TranslationTimeoutError() from exc
+            raise TranslationNetworkError() from exc
+        except OSError as exc:
+            raise TranslationNetworkError() from exc
+
+
 class TranslationHttpClient:
     """Headless HTTP client implementing POST /api/v1/translate and polling."""
 
@@ -79,12 +129,12 @@ class TranslationHttpClient:
         self,
         config: PluginConfig,
         *,
-        transport: HttpTransport,
+        transport: HttpTransport | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._config = config
-        self._transport = transport
+        self._transport = transport if transport is not None else UrllibHttpTransport()
         self._monotonic = monotonic
         self._sleep = sleep
 

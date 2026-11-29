@@ -943,3 +943,168 @@ def test_api_key_never_leaks_in_any_error_message_or_repr() -> None:
             client.translate("Hello")
         assert secret not in str(exc_info.value)
         assert secret not in repr(exc_info.value)
+
+
+class _FakeUrllibResponse:
+    def __init__(
+        self,
+        *,
+        status: int,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> None:
+        self.status = status
+        self.headers = headers
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _FakeUrllibResponse:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+
+def test_urllib_transport_builds_request_and_returns_http_response() -> None:
+    import urllib.request
+
+    from thonnycontrib.assistant_translate.http_client import (
+        HttpResponse,
+        UrllibHttpTransport,
+    )
+
+    captured: list[tuple[urllib.request.Request, float]] = []
+
+    def fake_opener(
+        req: urllib.request.Request,
+        *,
+        timeout: float,
+    ) -> _FakeUrllibResponse:
+        captured.append((req, timeout))
+        return _FakeUrllibResponse(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            body=b'{"ok": true}',
+        )
+
+    transport = UrllibHttpTransport(opener=fake_opener)
+    response = transport.request(
+        "POST",
+        "https://translate.example.com/api/v1/translate",
+        {"Content-Type": "application/json", "X-API-Key": "secret"},
+        b'{"text": "hi"}',
+        7.5,
+    )
+
+    assert response == HttpResponse(
+        status_code=200,
+        headers={"Content-Type": "application/json"},
+        body=b'{"ok": true}',
+    )
+    assert len(captured) == 1
+    req, timeout = captured[0]
+    assert req.full_url == "https://translate.example.com/api/v1/translate"
+    assert req.get_method() == "POST"
+    assert req.data == b'{"text": "hi"}'
+    assert req.get_header("Content-type") == "application/json"
+    assert req.get_header("X-api-key") == "secret"
+    assert timeout == 7.5
+
+
+def test_urllib_transport_catches_http_error_before_url_error_and_returns_response() -> (
+    None
+):
+    from email.message import Message
+    from io import BytesIO
+    import urllib.error
+
+    from thonnycontrib.assistant_translate.http_client import (
+        HttpResponse,
+        UrllibHttpTransport,
+    )
+
+    hdrs = Message()
+    hdrs["Retry-After"] = "12"
+
+    def fake_opener(req: Any, *, timeout: float) -> Any:
+        raise urllib.error.HTTPError(
+            req.full_url,
+            429,
+            "Too Many Requests",
+            hdrs,
+            BytesIO(b'{"error":"rate"}'),
+        )
+
+    transport = UrllibHttpTransport(opener=fake_opener)
+    response = transport.request(
+        "GET",
+        "https://translate.example.com/api/v1/translations/1",
+        {"Accept": "application/json"},
+        None,
+        5.0,
+    )
+
+    assert response == HttpResponse(
+        status_code=429,
+        headers={"Retry-After": "12"},
+        body=b'{"error":"rate"}',
+    )
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_cls_name"),
+    [
+        (lambda: TimeoutError("timed out"), "TranslationTimeoutError"),
+        (
+            lambda: __import__("urllib.error", fromlist=["URLError"]).URLError(
+                TimeoutError("timed out")
+            ),
+            "TranslationTimeoutError",
+        ),
+        (
+            lambda: __import__("urllib.error", fromlist=["URLError"]).URLError(
+                "connection refused"
+            ),
+            "TranslationNetworkError",
+        ),
+        (lambda: OSError("network unreachable"), "TranslationNetworkError"),
+    ],
+)
+def test_urllib_transport_maps_timeout_url_error_and_os_error(
+    exc_factory: Callable[[], BaseException],
+    expected_cls_name: str,
+) -> None:
+    from thonnycontrib.assistant_translate import errors
+    from thonnycontrib.assistant_translate.http_client import UrllibHttpTransport
+
+    expected_cls = getattr(errors, expected_cls_name)
+
+    def fake_opener(req: Any, *, timeout: float) -> Any:
+        raise exc_factory()
+
+    transport = UrllibHttpTransport(opener=fake_opener)
+
+    with pytest.raises(expected_cls):
+        transport.request(
+            "POST",
+            "https://translate.example.com/api/v1/translate",
+            {},
+            b"{}",
+            5.0,
+        )
+
+
+def test_urllib_transport_is_default_in_translation_http_client() -> None:
+    import inspect
+
+    from thonnycontrib.assistant_translate.http_client import TranslationHttpClient
+
+    sig = inspect.signature(TranslationHttpClient.__init__)
+    assert sig.parameters["transport"].default is None
+
+    client = TranslationHttpClient(_make_config())
+    assert callable(client.translate)
+    assert "tkinter" not in sys.modules
+    assert "thonny" not in sys.modules
