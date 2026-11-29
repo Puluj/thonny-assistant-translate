@@ -141,8 +141,7 @@ def _json_response(
     )
 
 
-@pytest.mark.parametrize("content_format", ["plain", "rst"])
-def test_cache_hit_post_translate_plain_and_rst(content_format: str) -> None:
+def test_cache_hit_post_translate_defaults_to_rst() -> None:
     from thonnycontrib.assistant_translate.http_client import (
         TranslationHttpClient,
         TranslationResult,
@@ -171,7 +170,7 @@ def test_cache_hit_post_translate_plain_and_rst(content_format: str) -> None:
         sleep=clock.sleep,
     )
 
-    result = client.translate("Hello π", content_format=content_format)
+    result = client.translate("Hello π")
 
     assert result == TranslationResult(
         id="tr-1",
@@ -180,6 +179,7 @@ def test_cache_hit_post_translate_plain_and_rst(content_format: str) -> None:
         provider="openrouter",
         model="openai/gpt-4o-mini",
     )
+    assert result.content_format == "rst"
     assert len(transport.requests) == 1
     req = transport.requests[0]
     assert req.method == "POST"
@@ -194,7 +194,7 @@ def test_cache_hit_post_translate_plain_and_rst(content_format: str) -> None:
         "text": "Hello π",
         "source_lang": "en",
         "target_lang": "uk",
-        "content_format": content_format,
+        "content_format": "rst",
     }
     assert clock.sleeps == []
 
@@ -252,7 +252,7 @@ def test_validation_rejects_empty_whitespace_text_without_http_request(
     assert transport.requests == []
 
 
-@pytest.mark.parametrize("bad_format", ["markdown", "html", "", "PLAIN"])
+@pytest.mark.parametrize("bad_format", ["plain", "markdown", "html", "", "PLAIN"])
 def test_validation_rejects_unsupported_content_format_without_http_request(
     bad_format: str,
 ) -> None:
