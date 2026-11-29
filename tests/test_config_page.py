@@ -21,6 +21,7 @@ from thonnycontrib.assistant_translate.config_page import (
     CONFIG_PAGE_ORDER,
     ConfigFormValues,
     apply_config_form,
+    build_config_page_widgets,
     read_config_form_values,
     validate_config_form_values,
 )
@@ -186,3 +187,113 @@ def test_apply_config_form_rolls_back_atomically_and_does_not_leak_api_key() -> 
     assert "sk-top-secret-api-key-999" not in error_message
     assert store.set_option_calls == []
     assert store.options[OPTION_SERVER_URL] == "https://previous.example.com"
+
+
+class _FakeStringVar:
+    def __init__(self, value: str = "") -> None:
+        self._value = value
+
+    def get(self) -> str:
+        return self._value
+
+    def set(self, value: str) -> None:
+        self._value = value
+
+
+class _FakeWidget:
+    def __init__(self, master: Any = None, **kwargs: Any) -> None:
+        self.master = master
+        self.kwargs = kwargs
+        self.grid_calls: list[dict[str, Any]] = []
+
+    def grid(self, **kwargs: Any) -> None:
+        self.grid_calls.append(kwargs)
+
+
+class _StrictStore(_SpyWritableStore):
+    def get_variable(self, name: str) -> Any:  # pragma: no cover - must never be called
+        raise AssertionError(f"get_variable({name!r}) must not be called")
+
+
+def test_build_config_page_widgets_uses_local_vars_masks_api_key_and_handles_apply_cancel() -> None:
+    store = _StrictStore()
+    register_default_options(store)
+    store.options[OPTION_SERVER_URL] = "https://initial.example.com"
+    store.options[OPTION_API_KEY] = "initial-key"
+
+    parent = _FakeWidget()
+    created_vars: list[_FakeStringVar] = []
+    created_labels: list[_FakeWidget] = []
+    created_entries: list[_FakeWidget] = []
+
+    def var_factory(value: str = "") -> _FakeStringVar:
+        var = _FakeStringVar(value=value)
+        created_vars.append(var)
+        return var
+
+    def label_factory(master: Any, **kwargs: Any) -> _FakeWidget:
+        lbl = _FakeWidget(master, **kwargs)
+        created_labels.append(lbl)
+        return lbl
+
+    def entry_factory(master: Any, **kwargs: Any) -> _FakeWidget:
+        ent = _FakeWidget(master, **kwargs)
+        created_entries.append(ent)
+        return ent
+
+    widgets = build_config_page_widgets(
+        parent,
+        store,
+        var_factory=var_factory,
+        label_factory=label_factory,
+        entry_factory=entry_factory,
+    )
+
+    assert "tkinter" not in sys.modules
+    assert "thonny" not in sys.modules
+    assert len(widgets.variables) == 6
+    assert len(widgets.entries) == 6
+    # 6 field variables + 1 error_var
+    assert len(created_vars) == 7
+    assert widgets.entries[OPTION_API_KEY].kwargs.get("show") == "*"
+    for key in (
+        OPTION_SERVER_URL,
+        OPTION_SOURCE_LANG,
+        OPTION_TARGET_LANG,
+        OPTION_HTTP_TIMEOUT_SECONDS,
+        OPTION_MAX_WAIT_SECONDS,
+    ):
+        assert "show" not in widgets.entries[key].kwargs
+
+    # Cancel leaves store untouched even after edits
+    widgets.variables[OPTION_SERVER_URL].set("https://edited-then-cancelled.example.com")
+    widgets.cancel()
+    assert store.set_option_calls == []
+    assert store.options[OPTION_SERVER_URL] == "https://initial.example.com"
+
+    # Invalid apply sets error_var without leaking api_key and returns False
+    widgets.variables[OPTION_API_KEY].set("sk-super-secret-777")
+    widgets.variables[OPTION_HTTP_TIMEOUT_SECONDS].set("10.5")
+    assert widgets.apply() is False
+    assert widgets.error_var.get() != ""
+    assert "sk-super-secret-777" not in widgets.error_var.get()
+    assert store.set_option_calls == []
+
+    # Valid apply clears error_var, saves normalized int timeouts, returns True
+    widgets.variables[OPTION_SERVER_URL].set(" https://saved.example.com/ ")
+    widgets.variables[OPTION_SOURCE_LANG].set(" EN ")
+    widgets.variables[OPTION_TARGET_LANG].set(" UK ")
+    widgets.variables[OPTION_HTTP_TIMEOUT_SECONDS].set("20")
+    widgets.variables[OPTION_MAX_WAIT_SECONDS].set("120")
+    assert widgets.apply() is True
+    assert widgets.error_var.get() == ""
+    assert dict(store.set_option_calls) == {
+        OPTION_SERVER_URL: "https://saved.example.com",
+        OPTION_API_KEY: "sk-super-secret-777",
+        OPTION_SOURCE_LANG: "en",
+        OPTION_TARGET_LANG: "uk",
+        OPTION_HTTP_TIMEOUT_SECONDS: 20,
+        OPTION_MAX_WAIT_SECONDS: 120,
+    }
+    assert type(store.options[OPTION_HTTP_TIMEOUT_SECONDS]) is int
+    assert type(store.options[OPTION_MAX_WAIT_SECONDS]) is int
