@@ -104,7 +104,7 @@ class TranslationController:
         text: str,
         *,
         config: PluginConfig,
-        content_format: str = "plain",
+        content_format: str = "rst",
     ) -> int:
         if self._active_cancel_event is not None:
             self._active_cancel_event.set()

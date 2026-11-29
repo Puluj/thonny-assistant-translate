@@ -190,14 +190,17 @@ def test_set_rst_text_falls_back_to_set_readonly_text_when_append_rst_missing_or
     assert ("insert", "1.0", ".. note::\n    Fallback 2") in failing_widget.calls
 
 
-def test_assistant_translate_view_show_translation_routes_rst_and_plain() -> None:
+def test_assistant_translate_view_show_translation_always_renders_rst() -> None:
     widget = FakeRstText("old")
     view = AssistantTranslateView(text_widget=widget)
 
-    view.show_translation(".. note::\n    RST text", content_format="rst")
+    view.show_translation(".. note::\n    RST text")
     assert widget.rst_calls == [".. note::\n    RST text"]
     assert widget.content == ".. note::\n    RST text"
 
-    view.show_translation("Plain default")
-    assert widget.content == "Plain default"
-    assert widget.rst_calls == [".. note::\n    RST text"]
+    view.show_translation("The code in main.py looks good")
+    assert widget.rst_calls == [
+        ".. note::\n    RST text",
+        "The code in main.py looks good",
+    ]
+    assert widget.content == "The code in main.py looks good"

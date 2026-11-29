@@ -51,9 +51,8 @@ class FakeTranslateView:
     def show_loading(self) -> None:
         self.loading_calls += 1
 
-    def show_translation(self, text: str, content_format: str = "plain") -> None:
+    def show_translation(self, text: str) -> None:
         self.translations.append(text)
-        self.translation_formats.append(content_format)
 
     def show_error(self, message: str) -> None:
         self.errors.append(message)
@@ -256,7 +255,7 @@ def test_translate_from_assistant_starts_controller_with_prepared_text_and_binds
     assert text_arg == "NameError: name 'foo' is not defined"
     assert config_arg.server_url == "https://translate.example.com"
     assert config_arg.api_key == "sk-valid-key"
-    assert format_arg == "plain"
+    assert format_arg == "rst"
 
 
 def test_can_translate_checks_assistant_view_availability_and_cleaned_text() -> None:
@@ -339,7 +338,7 @@ def test_translate_from_assistant_uses_rst_from_snapshot_and_passes_content_form
     assert started_format == "rst"
 
 
-def test_default_controller_factory_forwards_content_format_to_view() -> None:
+def test_default_controller_factory_forwards_translated_text_to_view() -> None:
     from thonnycontrib.assistant_translate.actions import _default_controller_factory
     from thonnycontrib.assistant_translate.http_client import TranslationResult
 
@@ -349,9 +348,7 @@ def test_default_controller_factory_forwards_content_format_to_view() -> None:
         id="req-1",
         translated_text="Перекладений RST",
         cached=False,
-        content_format="rst",
     )
     controller._on_result(result)
 
     assert view.translations == ["Перекладений RST"]
-    assert view.translation_formats == ["rst"]
